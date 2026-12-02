@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -404,6 +406,14 @@ func (a *API) claimRemediations(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			j.Raw = raw
+		}
+		if j.Op == store.OpRemove {
+			// Best effort: a quarantine forced without custody has no bytes, and
+			// the connector then falls back to its narrower Message-ID rule.
+			if raw, err := a.store.Raw(r.Context(), tenant, j.MessageID); err == nil {
+				sum := sha256.Sum256(raw)
+				j.Digest = hex.EncodeToString(sum[:])
+			}
 		}
 		out = append(out, j)
 	}

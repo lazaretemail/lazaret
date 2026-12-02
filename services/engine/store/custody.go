@@ -223,6 +223,12 @@ type Remediation struct {
 	// Raw is filled only when a connector claims a restore. It is not stored in this
 	// row; the row points at the custody copy.
 	Raw []byte `json:"raw,omitempty"`
+
+	// Digest is the SHA-256 of the held copy, in hex, filled when a connector claims
+	// a removal. A Message-ID is chosen by whoever sent the message, so an attacker
+	// can reuse the id of something already in the mailbox, a message in Sent, say.
+	// A connector that can compare content destroys only byte-identical copies.
+	Digest string `json:"digest,omitempty"`
 }
 
 const (

@@ -36,9 +36,10 @@ FROM debian:bookworm-slim AS native
 ARG ORT_VERSION=1.23.2
 # cpu, gpu or rocm.
 #
-#   cpu   Microsoft's CPU tarball. Refuses every GPU provider, which is exactly what
+#   cpu   Microsoft's CPU build. Refuses every GPU provider, which is exactly what
 #         the accelerator probe reports.
-#   gpu   Microsoft's tarball with the CUDA and TensorRT providers, for NVIDIA.
+#   gpu   Microsoft's build with the CUDA and TensorRT providers, for NVIDIA. x64 only;
+#         Microsoft publishes no Linux arm64 GPU build.
 #   rocm  AMD's onnxruntime_migraphx wheel, which carries a full libonnxruntime.so
 #         alongside the MIGraphX provider. Not a tarball and not from Microsoft —
 #         they publish no ROCm build — so it is fetched and unpacked differently
@@ -47,6 +48,23 @@ ARG ORT_VERSION=1.23.2
 # The Go binary is identical in all three. Only the runtime library differs, which is
 # the whole reason the provider choice is made by trying rather than by build tag.
 ARG ORT_FLAVOR=cpu
+# Where the cpu and gpu libraries come from: Microsoft's NuGet packages, which carry
+# the same native libraries the GitHub release tarballs did.
+#
+# The tarballs are gone. github.com/microsoft/onnxruntime has answered 404 since about
+# 17 November 2026, release downloads included, and nothing has been said about why or
+# where it went. The registries (NuGet, PyPI, npm) were unaffected.
+#
+# Pinned by SHA-256, because a repository that disappears without explanation is not a
+# reason to trust whatever is served under its name next. A published NuGet version is
+# immutable, so a mismatch means something is wrong and the build stops. Changing
+# ORT_VERSION means changing these with it:
+#
+#   curl -sL https://api.nuget.org/v3-flatcontainer/<id>/<ver>/<id>.<ver>.nupkg | sha256sum
+ARG ORT_CPU_NUPKG=microsoft.ml.onnxruntime
+ARG ORT_CPU_SHA256=25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a
+ARG ORT_GPU_NUPKG=microsoft.ml.onnxruntime.gpu.linux
+ARG ORT_GPU_SHA256=590c4235f791e8a50ded4a049a4ba24ab1f88b296f93b2283ed9aab50395f5aa
 # Which ROCm release AMD's wheel was built against. Declared globally above; repeated
 # here to bring it into this stage's scope. It has to match the ROCm runtime in the
 # image below, and both have to be new enough for the card: RDNA4 (gfx1200, the
@@ -71,7 +89,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN set -eux; \
     case "$TARGETARCH" in \
       amd64) ORT_ARCH=x64; TOK_ARCH=amd64 ;; \
-      arm64) ORT_ARCH=aarch64; TOK_ARCH=arm64 ;; \
+      arm64) ORT_ARCH=arm64; TOK_ARCH=arm64 ;; \
       *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     mkdir -p /native/lib; \
@@ -88,13 +106,24 @@ RUN set -eux; \
       cd /; \
     else \
       case "$ORT_FLAVOR" in \
-        gpu) ORT_NAME="onnxruntime-linux-${ORT_ARCH}-gpu-${ORT_VERSION}" ;; \
-        *)   ORT_NAME="onnxruntime-linux-${ORT_ARCH}-${ORT_VERSION}" ;; \
+        gpu) NUPKG="$ORT_GPU_NUPKG"; NUPKG_SHA256="$ORT_GPU_SHA256" ;; \
+        *)   NUPKG="$ORT_CPU_NUPKG"; NUPKG_SHA256="$ORT_CPU_SHA256" ;; \
       esac; \
-      curl -fsSL -o /tmp/ort.tgz \
-        "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${ORT_NAME}.tgz"; \
-      tar -xzf /tmp/ort.tgz -C /tmp; \
-      cp /tmp/${ORT_NAME}/lib/libonnxruntime*.so* /native/lib/; \
+      if [ "$ORT_FLAVOR" = "gpu" ] && [ "$ORT_ARCH" != "x64" ]; then \
+        echo "there is no $TARGETARCH GPU build of ONNX Runtime" >&2; exit 1; \
+      fi; \
+      curl -fsSL -o /tmp/ort.nupkg \
+        "https://api.nuget.org/v3-flatcontainer/${NUPKG}/${ORT_VERSION}/${NUPKG}.${ORT_VERSION}.nupkg"; \
+      echo "${NUPKG_SHA256}  /tmp/ort.nupkg" | sha256sum -c -; \
+      # A .nupkg is a zip; only this platform's native directory is wanted.
+      mkdir -p /tmp/nupkg && cd /tmp/nupkg; \
+      unzip -q /tmp/ort.nupkg "runtimes/linux-${ORT_ARCH}/native/*"; \
+      cp runtimes/linux-${ORT_ARCH}/native/libonnxruntime*.so /native/lib/; \
+      # The package ships only the unversioned name. The library's SONAME is
+      # libonnxruntime.so.1, which the release tarballs also provided, so it is
+      # recreated for anything that resolves the library by SONAME.
+      ln -sf libonnxruntime.so /native/lib/libonnxruntime.so.1; \
+      cd /; \
     fi; \
     curl -fsSL -o /tmp/tok.tar.gz \
       "https://github.com/daulet/tokenizers/releases/download/${TOKENIZERS_VERSION}/libtokenizers.linux-${TOK_ARCH}.tar.gz"; \
@@ -145,12 +174,18 @@ RUN set -eux; \
 # it before it ever reaches the stage lookup.
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime-none
 COPY --from=build /out/lazaret-ml /usr/local/bin/lazaret-ml
+VOLUME ["/var/lib/lazaret/models"]
+EXPOSE 8720
+ENTRYPOINT ["/usr/local/bin/lazaret-ml"]
 
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime-onnx
 COPY --from=build /out/lazaret-ml /usr/local/bin/lazaret-ml
 COPY --from=native /native/lib/libonnxruntime*.so* /usr/local/lib/
 ENV LD_LIBRARY_PATH=/usr/local/lib
 ENV ONNXRUNTIME_LIB=/usr/local/lib/libonnxruntime.so
+VOLUME ["/var/lib/lazaret/models"]
+EXPOSE 8720
+ENTRYPOINT ["/usr/local/bin/lazaret-ml"]
 
 # The GPU variant. Built with:
 #
@@ -192,6 +227,9 @@ COPY --from=native /native/lib/libonnxruntime*.so* /usr/local/lib/
 ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/local/cuda/lib64
 ENV ONNXRUNTIME_LIB=/usr/local/lib/libonnxruntime.so
 USER 65532
+VOLUME ["/var/lib/lazaret/models"]
+EXPOSE 8720
+ENTRYPOINT ["/usr/local/bin/lazaret-ml"]
 
 # The AMD variant. Built with:
 #
@@ -301,6 +339,11 @@ VOLUME ["/var/lib/lazaret/models"]
 EXPOSE 8720
 ENTRYPOINT ["/usr/local/bin/lazaret-ml"]
 
+# Every runtime stage above carries its own VOLUME, EXPOSE and ENTRYPOINT, because CI
+# publishes ml and ml-nvidia by building --target runtime-onnx and runtime-gpu, which
+# never reaches this stage. When only this stage set them, those images had no command
+# and a pod running one failed with "no command specified". This stage is for a plain
+# `docker build --build-arg TAGS=...` with no target; repeating them here is harmless.
 FROM runtime-${TAGS}
 # Models are mounted, never baked in: weights carry their own licence, independent of
 # this code, and an AGPL image that bundles them inherits whatever terms they came with.

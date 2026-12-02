@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -191,10 +193,16 @@ func TestLiveJMAP(t *testing.T) {
 		t.Errorf("walked %d of this run's messages, want 2", len(walked))
 	}
 
-	// Leave the account as it was found.
+	// Leave the account as it was found, removing by content the way a quarantine
+	// does. This also proves the server hands back exactly the bytes it was given,
+	// which content matching depends on: if it didn't, nothing would be removed.
 	for _, id := range []string{early, pushed} {
-		if err := s.Remove(ctx, id); err != nil {
+		sum := sha256.Sum256(liveMessage(id))
+		if err := s.RemoveExact(ctx, id, hex.EncodeToString(sum[:])); err != nil {
 			t.Error(err)
+		}
+		if left, err := c.findByMessageID(ctx, id); err != nil || len(left) != 0 {
+			t.Errorf("%s after removal by content: %v, %v", id, left, err)
 		}
 	}
 }

@@ -70,6 +70,13 @@ type stalwartDevice struct {
 	DeviceCode string
 	Expires    time.Time
 	Interval   time.Duration
+
+	// Base and ClientID are the server and client the approval was started
+	// against. A poll after the connection has moved is refused, so a device code
+	// issued by one server is never sent to another, and tokens from a server the
+	// administrator didn't approve against are never stored.
+	Base     string
+	ClientID string
 }
 
 var stalwartLocal = &stalwartState{pending: map[string]stalwartDevice{}}
@@ -394,6 +401,9 @@ func (a *API) updateStalwart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.store.RecordAction(ctx, tenant, "", "stalwart-updated", callerName(r), "")
+	// An approval in progress was for the connection as it was. Cancelled rather
+	// than carried over; see stalwartDevice.
+	a.clearDevice(tenant)
 	a.getStalwart(w, r)
 }
 
@@ -404,6 +414,7 @@ func (a *API) deleteStalwart(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
+	a.clearDevice(tenant)
 	_ = a.store.RecordAction(ctx, tenant, "", "stalwart-removed", callerName(r), "")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -472,6 +483,7 @@ func (a *API) startStalwartOAuth(w http.ResponseWriter, r *http.Request) {
 		DeviceCode: dev.DeviceCode,
 		Expires:    time.Now().Add(time.Duration(dev.ExpiresIn) * time.Second),
 		Interval:   time.Duration(dev.Interval) * time.Second,
+		Base:       base, ClientID: srv.ClientID,
 	}
 	stalwartLocal.mu.Unlock()
 
@@ -511,6 +523,12 @@ func (a *API) pollStalwartOAuth(w http.ResponseWriter, r *http.Request) {
 	base, err := stalwartBase(srv)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if base != dev.Base || srv.ClientID != dev.ClientID {
+		a.clearDevice(tenant)
+		writeJSON(w, http.StatusOK, map[string]string{"state": "expired",
+			"error": "the Stalwart connection changed while this approval was pending; start again"})
 		return
 	}
 	var tok stalwartToken
@@ -573,6 +591,7 @@ func (a *API) disconnectStalwart(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
+	a.clearDevice(tenant)
 	_ = a.store.RecordAction(ctx, tenant, "", "stalwart-disconnected", callerName(r), "")
 	w.WriteHeader(http.StatusNoContent)
 }

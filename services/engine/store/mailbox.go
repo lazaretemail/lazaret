@@ -130,6 +130,29 @@ func (s *Store) SaveMailbox(ctx context.Context, m Mailbox) (*Mailbox, error) {
 		m.TLSMode = "tls"
 	}
 
+	// A stored credential stays with the server it was entered for. Editing a
+	// mailbox's host or TLS mode without re-entering the password would otherwise
+	// send the old password to the new host on the connector's next login, which is
+	// all someone with an admin session needs to collect it: point the mailbox at a
+	// server they run. So the save is refused, and the SQL below drops the stored
+	// secret on such a change regardless.
+	if m.Secret == "" && (m.Kind == "imap" || m.Kind == "jmap") {
+		var host *string
+		var tlsMode string
+		err := s.pg.QueryRow(ctx, `SELECT host, tls_mode FROM mailboxes
+			WHERE tenant_id = $1 AND id = $2 AND secret_enc IS NOT NULL`, m.TenantID, m.ID).Scan(&host, &tlsMode)
+		if err == nil {
+			old := ""
+			if host != nil {
+				old = *host
+			}
+			if old != m.Host || tlsMode != m.TLSMode {
+				return nil, errors.New("store: enter the password again; it isn't kept when the " +
+					"server or TLS setting changes")
+			}
+		}
+	}
+
 	var sealed []byte
 	if m.Secret != "" {
 		if s.secrets == nil {
@@ -151,7 +174,10 @@ func (s *Store) SaveMailbox(ctx context.Context, m Mailbox) (*Mailbox, error) {
 		ON CONFLICT (id) DO UPDATE SET
 		  address = EXCLUDED.address, enabled = EXCLUDED.enabled,
 		  host = EXCLUDED.host, username = EXCLUDED.username,
-		  secret_enc = coalesce(EXCLUDED.secret_enc, mailboxes.secret_enc),
+		  secret_enc = CASE WHEN mailboxes.host IS NOT DISTINCT FROM EXCLUDED.host
+		                     AND mailboxes.tls_mode = EXCLUDED.tls_mode
+		                    THEN coalesce(EXCLUDED.secret_enc, mailboxes.secret_enc)
+		                    ELSE EXCLUDED.secret_enc END,
 		  tls_mode = EXCLUDED.tls_mode, folder = EXCLUDED.folder,
 		  remediate = EXCLUDED.remediate, graph_user = EXCLUDED.graph_user,
 		  jmap_account = EXCLUDED.jmap_account`,

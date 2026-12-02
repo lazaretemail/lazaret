@@ -333,7 +333,13 @@ func (s *Supervisor) remediate(ctx context.Context) {
 			var err error
 			switch j.Op {
 			case "remove":
-				err = r.Remove(ctx, j.MessageID)
+				// By content where the connector can and the engine holds the bytes;
+				// see store.Remediation.Digest.
+				if exact, ok := r.(ExactRemover); ok && j.Digest != "" {
+					err = exact.RemoveExact(ctx, j.MessageID, j.Digest)
+				} else {
+					err = r.Remove(ctx, j.MessageID)
+				}
 			case "restore":
 				err = r.Restore(ctx, j.MessageID, j.Raw)
 			default:
@@ -370,6 +376,13 @@ type remediation struct {
 	Op        string            `json:"op"`
 	Raw       []byte            `json:"raw,omitempty"`
 	Config    map[string]string `json:"config,omitempty"`
+	Digest    string            `json:"digest,omitempty"`
+}
+
+// ExactRemover is a Remediator that can match a removal on the message's content,
+// given the SHA-256 of the held copy, instead of on its sender-chosen Message-ID.
+type ExactRemover interface {
+	RemoveExact(ctx context.Context, messageID, digest string) error
 }
 
 func (s *Supervisor) claim(ctx context.Context, mailboxID string) ([]remediation, error) {

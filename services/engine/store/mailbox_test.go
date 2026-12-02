@@ -83,3 +83,43 @@ func TestNoteMailboxRejectsAnUnknownID(t *testing.T) {
 		t.Errorf("got %v, want ErrNoMailbox", err)
 	}
 }
+
+// A stored password stays with the server it was entered for. Moving a mailbox to
+// another host without re-entering it is refused, so nobody with an admin session can
+// collect it by pointing the mailbox at a server they run.
+func TestMailboxPasswordDoesNotFollowAHostChange(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	if err := s.EnsureTenant(ctx, "t", "t", nil); err != nil {
+		t.Fatal(err)
+	}
+	box, _ := store.NewSecretBox(make([]byte, 32))
+	s.SetSecretBox(box)
+
+	m := store.Mailbox{TenantID: "t", Kind: "jmap", Address: "a@t.test", Host: "mail.t.test",
+		Username: "a", Secret: "pw", Enabled: true}
+	saved, err := s.SaveMailbox(ctx, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	moved := *saved
+	moved.Host = "attacker.example"
+	if _, err := s.SaveMailbox(ctx, moved); err == nil {
+		t.Fatal("moved the mailbox to another host and kept its password")
+	}
+	moved.TLSMode, moved.Host = "none", "mail.t.test"
+	if _, err := s.SaveMailbox(ctx, moved); err == nil {
+		t.Fatal("dropped TLS and kept the password")
+	}
+
+	same := *saved
+	same.Folder = "Archive"
+	if _, err := s.SaveMailbox(ctx, same); err != nil {
+		t.Fatalf("an edit that keeps the server should keep the password: %v", err)
+	}
+	boxes, _ := s.Mailboxes(ctx, "t", true)
+	if len(boxes) != 1 || boxes[0].Secret != "pw" || boxes[0].Host != "mail.t.test" {
+		t.Fatalf("after the edits: %+v", boxes)
+	}
+}

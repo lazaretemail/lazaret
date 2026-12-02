@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -188,9 +190,18 @@ func (s *JMAPSource) clients() (*http.Client, *http.Client) {
 // resolves somewhere public for the check and somewhere internal for the connection
 // gets nowhere, and redirects are covered without a separate hook.
 func (s *JMAPSource) guardedDial() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	// Host and port. The host alone would let a session aim at another service on
+	// the same machine, which matters most when that machine is internal.
 	trusted := ""
 	if u, err := s.sessionURL(); err == nil {
-		trusted = strings.ToLower(u.Hostname())
+		port := u.Port()
+		if port == "" {
+			port = "443"
+			if u.Scheme == "http" {
+				port = "80"
+			}
+		}
+		trusted = strings.ToLower(net.JoinHostPort(u.Hostname(), port))
 	}
 	open := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	guarded := &net.Dialer{
@@ -212,11 +223,7 @@ func (s *JMAPSource) guardedDial() func(ctx context.Context, network, addr strin
 		},
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		if trusted != "" && strings.EqualFold(host, trusted) {
+		if trusted != "" && strings.EqualFold(addr, trusted) {
 			return open.DialContext(ctx, network, addr)
 		}
 		return guarded.DialContext(ctx, network, addr)
@@ -577,23 +584,58 @@ func (w *jmapWatch) quarantine(ctx context.Context, id string, v *Verdict) error
 	return w.src.Engine.RecordAction(ctx, v.MessageID, "quarantine", describe(v), "lazaret-ingest/jmap")
 }
 
-// Remove finds a message by Message-ID and destroys every copy in the account.
+// Remove destroys a message by Message-ID, without the held copy to compare against.
+//
+// Only reached for a quarantine forced without custody, since the engine sends a
+// digest whenever it holds the bytes. With nothing but a sender-chosen id to go on,
+// it stays inside the watched mailbox, the same scope IMAP has. See RemoveExact.
+func (s *JMAPSource) Remove(ctx context.Context, messageID string) error {
+	return s.RemoveExact(ctx, messageID, "")
+}
+
+// RemoveExact destroys the copies of a message that are byte-identical to the held
+// one, wherever in the account they are.
 //
 // The whole account, not just the watched mailbox. A recipient who filed the
 // message into a project folder before the analyst got to it still has it, and IMAP
 // can't help there because it only sees the selected folder. JMAP ids aren't tied to
-// a folder, so this can, and custody means the copy in the project folder goes too.
+// a folder, so this can. What keeps that safe is the content match: an attacker who
+// reused the Message-ID of something in the user's Sent folder doesn't get it
+// destroyed, because its bytes differ. See sameContent.
 //
 // Email/set destroy is permanent, with no trash in between. Not finding the message
 // is success, as with the other sources.
-func (s *JMAPSource) Remove(ctx context.Context, messageID string) error {
+func (s *JMAPSource) RemoveExact(ctx context.Context, messageID, digest string) error {
 	c, err := s.connect(ctx)
 	if err != nil {
 		return err
 	}
-	ids, err := c.findByMessageID(ctx, messageID)
-	if err != nil || len(ids) == 0 {
+	found, err := c.findEmails(ctx, messageID)
+	if err != nil || len(found) == 0 {
 		return err
+	}
+	var ids []string
+	if digest != "" {
+		if ids, err = c.sameContent(ctx, found, digest); err != nil {
+			return err
+		}
+	} else {
+		box, err := c.findMailbox(ctx, s.mailbox())
+		if err != nil {
+			return err
+		}
+		for _, m := range found {
+			if m.MailboxIDs[box] {
+				ids = append(ids, m.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		if len(found) > 0 {
+			log.Printf("jmap: %d message(s) share the Message-ID %s but none is the quarantined one; left alone",
+				len(found), messageID)
+		}
+		return nil
 	}
 	if err := c.destroy(ctx, ids); err != nil {
 		return err
@@ -615,10 +657,16 @@ func (s *JMAPSource) Restore(ctx context.Context, messageID string, raw []byte) 
 	if err != nil {
 		return err
 	}
-	// Releasing twice shouldn't produce two copies.
-	if ids, err := c.findByMessageID(ctx, messageID); err != nil {
+	// Releasing twice shouldn't produce two copies. Matched on content, so an
+	// unrelated message that borrowed the Message-ID can't stop a release.
+	found, err := c.findEmails(ctx, messageID)
+	if err != nil {
 		return err
-	} else if len(ids) > 0 {
+	}
+	sum := sha256.Sum256(raw)
+	if same, err := c.sameContent(ctx, found, hex.EncodeToString(sum[:])); err != nil {
+		return err
+	} else if len(same) > 0 {
 		log.Printf("jmap: %s is already in the account", messageID)
 		return nil
 	}
@@ -1145,6 +1193,17 @@ const recentScan = 2000
 // candidate is checked against the parsed messageId before it's returned, because
 // the caller is usually about to destroy what it gets back.
 func (c *jmapClient) findByMessageID(ctx context.Context, messageID string) ([]string, error) {
+	found, err := c.findEmails(ctx, messageID)
+	ids := make([]string, len(found))
+	for i, m := range found {
+		ids[i] = m.ID
+	}
+	return ids, err
+}
+
+// findEmails is findByMessageID with each match's metadata, for callers that need to
+// narrow the matches further.
+func (c *jmapClient) findEmails(ctx context.Context, messageID string) ([]jmapEmail, error) {
 	bare := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(messageID), "<"), ">")
 	if bare == "" {
 		return nil, errors.New("jmap: empty Message-ID")
@@ -1173,13 +1232,38 @@ func (c *jmapClient) findByMessageID(ctx context.Context, messageID string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var found []jmapEmail
 	for _, m := range metas {
 		for _, id := range m.MessageID {
 			if id == bare {
-				ids = append(ids, m.ID)
+				found = append(found, m)
 				break
 			}
+		}
+	}
+	return found, nil
+}
+
+// sameContent keeps the emails whose raw bytes hash to digest (SHA-256, hex).
+//
+// The Message-ID is chosen by the sender, so on its own it says nothing about which
+// message is meant. An attacker can send a message reusing the Message-ID of one the
+// recipient sent, or of a newsletter they read, and a removal keyed on the id would
+// destroy those too. The engine holds the quarantined message's bytes, so a copy
+// can be matched on what it is rather than what it claims to be.
+func (c *jmapClient) sameContent(ctx context.Context, emails []jmapEmail, digest string) ([]string, error) {
+	var ids []string
+	for _, m := range emails {
+		raw, err := c.download(ctx, m.BlobID)
+		if errors.Is(err, errJMAPGone) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) == digest {
+			ids = append(ids, m.ID)
 		}
 	}
 	return ids, nil

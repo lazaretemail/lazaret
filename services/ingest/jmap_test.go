@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -324,30 +326,46 @@ func TestJMAPFindMailbox(t *testing.T) {
 	}
 }
 
-// The header filter is a substring match. Without the exact check afterwards,
-// quarantining <abc@x> would destroy <zabc@x> as well.
-func TestJMAPRemoveMatchesTheExactMessageID(t *testing.T) {
+// Removal with the held copy's digest takes every byte-identical copy in the account,
+// filed or not, and nothing else: not a message whose Message-ID merely contains the
+// one asked for, and not a different message that reused the Message-ID outright,
+// which is the attack (an attacker reusing the id of something in the user's Sent).
+func TestJMAPRemoveExactMatchesContent(t *testing.T) {
 	f := newFakeJMAP(t)
 	now := time.Now()
-	f.add("e1", "abc@x", "mb-in", false, now)
-	f.add("e2", "zabc@x", "mb-in", false, now)
-	f.add("e3", "abc@x", "mb-proj", true, now) // filed elsewhere by the recipient
+	f.add("inbox", "abc@x", "mb-in", false, now)
+	f.add("filed", "abc@x", "mb-proj", true, now)
+	f.add("sent", "abc@x", "mb-proj", true, now)
+	f.add("similar", "zabc@x", "mb-in", false, now)
+	held := []byte("Message-ID: <abc@x>\r\nSubject: the bad one\r\n\r\nhi\r\n")
+	f.blobs["b-inbox"], f.blobs["b-filed"] = held, held // the same message, filed twice
+	sum := sha256.Sum256(held)
 
+	if err := f.source().RemoveExact(context.Background(), "<abc@x>", hex.EncodeToString(sum[:])); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"inbox": false, "filed": false, "sent": true, "similar": true} {
+		if _, ok := f.emails[id]; ok != want {
+			t.Errorf("%s present = %v, want %v", id, ok, want)
+		}
+	}
+}
+
+// Without the held copy there's only the sender-chosen id to go on, so removal stays
+// in the watched mailbox, the scope IMAP has.
+func TestJMAPRemoveWithoutContentStaysInTheMailbox(t *testing.T) {
+	f := newFakeJMAP(t)
+	now := time.Now()
+	f.add("inbox", "abc@x", "mb-in", false, now)
+	f.add("elsewhere", "abc@x", "mb-proj", true, now)
 	if err := f.source().Remove(context.Background(), "<abc@x>"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.emails["e2"]; !ok {
-		t.Error("removed a message whose Message-ID only contained the one asked for")
-	}
-	if _, ok := f.emails["e1"]; ok {
+	if _, ok := f.emails["inbox"]; ok {
 		t.Error("the inbox copy is still there")
 	}
-	if _, ok := f.emails["e3"]; ok {
-		t.Error("the filed copy is still there; custody covers the whole account")
-	}
-	// Twice is fine: the second finds nothing and succeeds.
-	if err := f.source().Remove(context.Background(), "<abc@x>"); err != nil {
-		t.Fatal(err)
+	if _, ok := f.emails["elsewhere"]; !ok {
+		t.Error("removed a copy outside the watched mailbox on the strength of a Message-ID")
 	}
 }
 
@@ -485,8 +503,9 @@ func TestJMAPRemoveWorksWithoutASearchIndex(t *testing.T) {
 	f := newFakeJMAP(t)
 	f.noSearch = true
 	f.add("e1", "fresh@x", "mb-in", false, time.Now())
+	sum := sha256.Sum256(f.blobs["b-e1"])
 
-	if err := f.source().Remove(context.Background(), "<fresh@x>"); err != nil {
+	if err := f.source().RemoveExact(context.Background(), "<fresh@x>", hex.EncodeToString(sum[:])); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := f.emails["e1"]; ok {
@@ -586,5 +605,45 @@ func TestJMAPMovesAdvertisedURLsOntoTheConfiguredServer(t *testing.T) {
 				t.Errorf("downloadUrl %s, want host %s", cl.session.DownloadURL, wantDL)
 			}
 		})
+	}
+}
+
+// A pre-planted message with the same Message-ID but different content mustn't stop
+// a release from putting the real one back.
+func TestJMAPRestoreIgnoresAnImpostor(t *testing.T) {
+	f := newFakeJMAP(t)
+	f.add("impostor", "rel@x", "mb-in", false, time.Now())
+	raw := []byte("Message-ID: <rel@x>\r\nSubject: the real one\r\n\r\nhi\r\n")
+	if err := f.source().Restore(context.Background(), "<rel@x>", raw); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range f.emails {
+		if e.messageID == "rel@x" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d copies with that id, want the impostor and the restored one", n)
+	}
+}
+
+// The dialer's exemption is for the configured host and port, not the host alone.
+func TestJMAPTrustIsHostAndPort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer other.Close()
+	s := &JMAPSource{URL: srv.URL, PlainHTTP: true}
+	dial := s.guardedDial()
+	if c, err := dial(context.Background(), "tcp", strings.TrimPrefix(srv.URL, "http://")); err != nil {
+		t.Fatalf("the configured server on loopback was refused: %v", err)
+	} else {
+		c.Close()
+	}
+	// Same host (127.0.0.1), different port: some other service on that machine.
+	if _, err := dial(context.Background(), "tcp", strings.TrimPrefix(other.URL, "http://")); err == nil ||
+		!strings.Contains(err.Error(), "internal address") {
+		t.Errorf("another port on the configured host: got %v, want a refusal", err)
 	}
 }
