@@ -6,6 +6,7 @@
 //
 //	rspamd   inline, before delivery — the only place a verdict can stop a message
 //	imap     after delivery, against anything that speaks IMAP
+//	jmap     after delivery, against JMAP servers such as Stalwart
 //	graph    Microsoft 365: webhook, falling back to polling
 //
 // They are not alternatives so much as placements. Rspamd is the strongest, because a
@@ -78,6 +79,16 @@ func run() error {
 		imapTLSMode   = flag.String("imap-tls", envOr("LAZARET_IMAP_TLS", "tls"), "tls (implicit), starttls (required), or none")
 		imapInsecure  = flag.Bool("imap-insecure", false, "skip certificate verification (lab use only)")
 		imapPoll      = flag.Duration("imap-poll", time.Minute, "poll interval when the server has no IDLE")
+
+		// jmap
+		jmapURL       = flag.String("jmap", envOr("LAZARET_JMAP", ""), "JMAP server or session URL, e.g. https://mail.example.com")
+		jmapUser      = flag.String("jmap-user", envOr("LAZARET_JMAP_USER", ""), "JMAP username for Basic auth; empty sends -jmap-password as a bearer token")
+		jmapPass      = flag.String("jmap-password", envOr("LAZARET_JMAP_PASSWORD", ""), "JMAP password, app password or token")
+		jmapMailbox   = flag.String("jmap-mailbox", envOr("LAZARET_JMAP_MAILBOX", "INBOX"), "mailbox to watch; INBOX means the inbox role")
+		jmapRemediate = flag.Bool("jmap-remediate", envOr("LAZARET_JMAP_REMEDIATE", "") != "", "let a malicious verdict remove mail from the mailbox; off observes only")
+		jmapPlain     = flag.Bool("jmap-plain-http", false, "allow http:// URLs, which carry the credential unencrypted")
+		jmapInsecure  = flag.Bool("jmap-insecure", false, "skip certificate verification (lab use only)")
+		jmapPoll      = flag.Duration("jmap-poll", time.Minute, "how often to ask for changes, push or no push")
 
 		// graph
 		graphTenant = flag.String("graph-tenant", envOr("LAZARET_GRAPH_TENANT", ""), "Microsoft directory (tenant) id")
@@ -196,6 +207,18 @@ func run() error {
 		})
 	}
 
+	if *jmapURL != "" {
+		if *jmapPass == "" {
+			return errors.New("-jmap-password is required with -jmap")
+		}
+		sources = append(sources, &JMAPSource{
+			URL: *jmapURL, Username: *jmapUser, Password: *jmapPass,
+			Mailbox: *jmapMailbox, Remediate: *jmapRemediate,
+			PlainHTTP: *jmapPlain, Insecure: *jmapInsecure, PollInterval: *jmapPoll,
+			Engine: engine,
+		})
+	}
+
 	if *graphTenant != "" {
 		if *graphClient == "" || *graphSecret == "" {
 			return errors.New("-graph-client and -graph-secret are required with -graph-tenant")
@@ -217,7 +240,7 @@ func run() error {
 	}
 
 	if len(sources) == 0 {
-		return errors.New("no source configured: set -managed, or at least one of -rspamd-addr, -imap or -graph-tenant")
+		return errors.New("no source configured: set -managed, or at least one of -rspamd-addr, -imap, -jmap or -graph-tenant")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

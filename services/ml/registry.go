@@ -28,6 +28,7 @@ var Capabilities = []string{
 	"ml.logo_detect",
 	"ml.macro_classifier",
 	"ml.attack_score",
+	"ml.triage_classify",
 	"beta.ml_topic",
 	"beta.ml_translate",
 	"beta.fuzzy_attack_score",
@@ -98,6 +99,14 @@ type Options struct {
 	TranslateAPIKey   string
 	TranslateTarget   string
 
+	// SystemOne configures the decision model behind ml.triage_classify. An empty
+	// endpoint or model leaves the capability reporting unavailable, which is the
+	// normal state of a deployment that has not chosen one.
+	SystemOneEndpoint string
+	SystemOneAPIKey   string
+	SystemOneModel    string
+	SystemOneTimeout  time.Duration
+
 	// Accelerator picks an execution provider: "auto" tries the fastest the
 	// runtime will accept and falls back to CPU, "cpu" pins it, and a name such as
 	// "cuda" demands that one.
@@ -134,6 +143,8 @@ func LoadRegistry(opts Options) (*Registry, error) {
 	r.Register(&AttackScore{cap: "ml.attack_score", nlu: nlu})
 	r.Register(&AttackScore{cap: "beta.fuzzy_attack_score", nlu: nlu})
 	r.Register(NewTranslate(opts.TranslateEndpoint, opts.TranslateAPIKey, opts.TranslateTarget))
+	r.Register(NewTriageClassify(opts.SystemOneEndpoint, opts.SystemOneAPIKey,
+		opts.SystemOneModel, opts.SystemOneTimeout))
 
 	logos := &LogoDetect{}
 	if shipped, local, err := logos.LoadReferences(filepath.Join(opts.Dir, "logos")); err != nil {

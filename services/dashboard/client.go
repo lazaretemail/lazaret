@@ -1051,11 +1051,13 @@ type Mailbox struct {
 	TLSMode   string     `json:"tls_mode,omitempty"`
 	Folder    string     `json:"folder,omitempty"`
 	GraphUser string     `json:"graph_user,omitempty"`
-	LastError string     `json:"last_error,omitempty"`
-	Messages  int64      `json:"messages"`
-	Enabled   bool       `json:"enabled"`
-	Remediate bool       `json:"remediate"`
-	HasSecret bool       `json:"has_secret"`
+	// JMAPAccount is the Stalwart account id, for mailboxes added from Stalwart.
+	JMAPAccount string `json:"jmap_account,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	Messages    int64  `json:"messages"`
+	Enabled     bool   `json:"enabled"`
+	Remediate   bool   `json:"remediate"`
+	HasSecret   bool   `json:"has_secret"`
 }
 
 type OrgConfig struct {
@@ -1736,4 +1738,109 @@ func (c *EngineClient) SyncRuleFeed(ctx context.Context, id string) (map[string]
 func (c *EngineClient) MQLSchema(ctx context.Context) (json.RawMessage, error) {
 	var out json.RawMessage
 	return out, c.get(ctx, "/v0/mql/schema", &out)
+}
+
+// ---------------------------------------------------------------------------
+// Stalwart
+// ---------------------------------------------------------------------------
+
+// StalwartConnection is the deployment's Stalwart connection, without secrets.
+type StalwartConnection struct {
+	URL           string     `json:"url"`
+	PlainHTTP     bool       `json:"plain_http"`
+	Mode          string     `json:"mode"`
+	ServiceUser   string     `json:"service_user,omitempty"`
+	HasSecret     bool       `json:"has_secret"`
+	OAuthAccount  string     `json:"oauth_account,omitempty"`
+	Connected     bool       `json:"connected"`
+	AccessExpires *time.Time `json:"access_expires,omitempty"`
+	AutoAdd       bool       `json:"auto_add"`
+	LastSync      *time.Time `json:"last_sync,omitempty"`
+	LastSyncError string     `json:"last_sync_error,omitempty"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	UpdatedBy     string     `json:"updated_by,omitempty"`
+}
+
+// StalwartUser is one account on the Stalwart server.
+type StalwartUser struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	Service    bool   `json:"service"`
+	Configured bool   `json:"configured"`
+}
+
+type StalwartDirectory struct {
+	Users             []StalwartUser `json:"users"`
+	AlreadyConfigured int            `json:"already_configured"`
+}
+
+// StalwartApproval is a device-flow approval in progress.
+type StalwartApproval struct {
+	UserCode        string `json:"user_code"`
+	VerificationURL string `json:"verification_url"`
+	ExpiresIn       int    `json:"expires_in"`
+	Interval        int    `json:"interval"`
+}
+
+// StalwartApprovalState is where an approval has got to.
+type StalwartApprovalState struct {
+	State   string `json:"state"` // pending | connected | denied | expired
+	Account string `json:"account,omitempty"`
+	Warning string `json:"warning,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+type StalwartAdded struct {
+	Added   int      `json:"added"`
+	Skipped []string `json:"skipped"`
+}
+
+func (c *EngineClient) Stalwart(ctx context.Context) (*StalwartConnection, error) {
+	var out StalwartConnection
+	return &out, c.get(ctx, "/v0/stalwart", &out)
+}
+
+func (c *EngineClient) SaveStalwart(ctx context.Context, conn StalwartConnection, secret string) error {
+	body, _ := json.Marshal(map[string]any{
+		"url": conn.URL, "plain_http": conn.PlainHTTP, "mode": conn.Mode,
+		"service_user": conn.ServiceUser, "service_secret": secret, "auto_add": conn.AutoAdd,
+	})
+	return c.put(ctx, "/v0/stalwart", body)
+}
+
+func (c *EngineClient) DeleteStalwart(ctx context.Context) error {
+	return c.delete(ctx, "/v0/stalwart")
+}
+
+func (c *EngineClient) StartStalwartApproval(ctx context.Context) (*StalwartApproval, error) {
+	var out StalwartApproval
+	return &out, c.post(ctx, "/v0/stalwart/oauth/start", nil, &out)
+}
+
+func (c *EngineClient) PollStalwartApproval(ctx context.Context) (*StalwartApprovalState, error) {
+	var out StalwartApprovalState
+	return &out, c.post(ctx, "/v0/stalwart/oauth/poll", nil, &out)
+}
+
+func (c *EngineClient) DisconnectStalwart(ctx context.Context) error {
+	return c.post(ctx, "/v0/stalwart/oauth/disconnect", nil, nil)
+}
+
+func (c *EngineClient) StalwartDirectory(ctx context.Context) (*StalwartDirectory, error) {
+	var out StalwartDirectory
+	return &out, c.get(ctx, "/v0/stalwart/directory", &out)
+}
+
+func (c *EngineClient) AddStalwartMailboxes(ctx context.Context, ids []string, all bool) (*StalwartAdded, error) {
+	body, _ := json.Marshal(map[string]any{"ids": ids, "all": all})
+	var out StalwartAdded
+	return &out, c.post(ctx, "/v0/stalwart/mailboxes", body, &out)
+}
+
+func (c *EngineClient) SyncStalwart(ctx context.Context) (int, error) {
+	var out struct {
+		Added int `json:"added"`
+	}
+	return out.Added, c.post(ctx, "/v0/stalwart/sync", nil, &out)
 }

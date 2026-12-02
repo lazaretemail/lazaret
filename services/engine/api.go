@@ -177,6 +177,19 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("DELETE /v0/graph-app", a.require(store.RoleAdmin, a.deleteGraphApp))
 	mux.HandleFunc("GET /v0/graph-app/secrets", a.require(store.RoleAdmin, a.graphAppSecrets))
 
+	// The Stalwart connection: the same shape as the Microsoft registration, plus
+	// the OAuth device flow, a directory and auto-add. See stalwart.go.
+	mux.HandleFunc("GET /v0/stalwart", a.require(store.RoleAdmin, a.getStalwart))
+	mux.HandleFunc("PUT /v0/stalwart", a.require(store.RoleAdmin, a.updateStalwart))
+	mux.HandleFunc("DELETE /v0/stalwart", a.require(store.RoleAdmin, a.deleteStalwart))
+	mux.HandleFunc("POST /v0/stalwart/oauth/start", a.require(store.RoleAdmin, a.startStalwartOAuth))
+	mux.HandleFunc("POST /v0/stalwart/oauth/poll", a.require(store.RoleAdmin, a.pollStalwartOAuth))
+	mux.HandleFunc("POST /v0/stalwart/oauth/disconnect", a.require(store.RoleAdmin, a.disconnectStalwart))
+	mux.HandleFunc("GET /v0/stalwart/directory", a.require(store.RoleAdmin, a.listStalwartDirectory))
+	mux.HandleFunc("POST /v0/stalwart/mailboxes", a.require(store.RoleAdmin, a.addStalwartMailboxes))
+	mux.HandleFunc("POST /v0/stalwart/sync", a.require(store.RoleAdmin, a.syncStalwartNow))
+	mux.HandleFunc("GET /v0/stalwart/secrets", a.require(store.RoleAdmin, a.stalwartSecrets))
+
 	mux.HandleFunc("GET /v0/org", a.require(store.RoleViewer, a.getOrg))
 	mux.HandleFunc("PUT /v0/org", a.require(store.RoleAdmin, a.updateOrg))
 

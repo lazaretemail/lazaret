@@ -19,13 +19,16 @@ import (
 
 // A Source produces messages. Everything upstream of the engine is one of these.
 //
-// Four are implemented, and they sit at genuinely different points in a mail system,
-// which is the reason for all four rather than a preference between them:
+// Five are implemented, and they sit at genuinely different points in a mail system,
+// which is the reason for all of them rather than a preference between them:
 //
 //   - **rspamd** is inline, before delivery. A verdict can stop a message reaching a
 //     mailbox at all, which is the only placement where that is possible.
 //   - **imap** is after delivery, works against anything that speaks IMAP, and needs no
 //     cooperation from the mail provider beyond an account.
+//   - **jmap** is after delivery too, for servers whose native protocol is JMAP. Stalwart
+//     is the one it was written for. Push and change tracking are part of the protocol,
+//     so it does what imap does with less guesswork.
 //   - **graph-webhook** is Microsoft 365, push. Near-real-time, and needs an endpoint
 //     Microsoft can reach.
 //   - **graph-poll** is Microsoft 365, pull. Slower, and needs nothing inbound — which
@@ -64,7 +67,7 @@ type RawMessage struct {
 	MailboxID string
 
 	// ProviderID is the provider's own identifier, needed to act on the message later.
-	// An IMAP UID, a Graph message id. Without it a verdict can be recorded but not
+	// An IMAP UID, a JMAP email id, a Graph message id. Without it a verdict can be recorded but not
 	// enforced.
 	ProviderID string
 

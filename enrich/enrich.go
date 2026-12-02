@@ -112,6 +112,19 @@ const (
 	CapBetaExtractPII Capability = "beta.ml_extract_sensitive_information"
 	CapBetaFuzzyScore Capability = "beta.fuzzy_attack_score"
 
+	// Triage classification — lazaret-ml, via a System One decision model.
+	//
+	// Not reachable from rule text, and deliberately so. Every other capability here is
+	// named for an MQL function because a rule asks for it; this one is asked for by the
+	// report pipeline, which calls Enrich directly. Adding an `ai.classify()` to the
+	// registry would put a function in the language that Sublime's engine does not have,
+	// and the corpus compatibility this project measures depends on not doing that.
+	//
+	// It is still a Capability rather than a bare error string so that an unreachable
+	// model is reported through the same machinery as every other missing service: one
+	// Unavailable type, one tracker, one health probe.
+	CapMLTriageClassify Capability = "ml.triage_classify"
+
 	// Network lookups (module 2).
 	CapNetworkWhois Capability = "network.whois"
 

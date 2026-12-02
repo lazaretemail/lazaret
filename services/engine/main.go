@@ -436,6 +436,10 @@ func run() error {
 	go listManager.RefreshLoop(ctx, 15*time.Minute)
 	go listManager.RebuildLoop(ctx, 5*time.Minute)
 
+	// New Stalwart users become mailboxes on their own, for tenants that turned
+	// auto-add on. Fifteen minutes: onboarding a new hire is not a race.
+	go api.stalwartSyncLoop(ctx, 15*time.Minute)
+
 	if *noAuth {
 		log.Printf("")
 		log.Printf("  *** AUTHENTICATION IS DISABLED (-no-auth) ***")

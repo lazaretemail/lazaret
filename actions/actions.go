@@ -124,13 +124,13 @@ var Types = []Definition{
 		Type: Review, Label: "Send for review", Rank: 10,
 		Detail: "Queue the message for a person to look at. The mailbox is not " +
 			"touched and the recipient sees nothing.",
-		Providers: []string{"imap", "graph", "rspamd"},
+		Providers: []string{"imap", "jmap", "stalwart", "graph", "rspamd"},
 	},
 	{
 		Type: Notify, Label: "Notify a webhook", Rank: 20,
 		Detail: "Post the detection to a URL — a chat channel, a ticket queue. " +
 			"Touches no mailbox.",
-		Providers: []string{"imap", "graph", "rspamd"},
+		Providers: []string{"imap", "jmap", "stalwart", "graph", "rspamd"},
 		Params: []Param{
 			{Name: "url", Label: "Webhook URL", Required: true,
 				Placeholder: "https://hooks.example.com/…",
@@ -140,19 +140,19 @@ var Types = []Definition{
 	{
 		Type: MarkRead, Label: "Mark as read", Rank: 30,
 		Detail:         "Mark the message read where it sits. For noise that is real but that nobody needs to open.",
-		TouchesMailbox: true, Providers: []string{"imap", "graph"},
+		TouchesMailbox: true, Providers: []string{"imap", "jmap", "stalwart", "graph"},
 	},
 	{
 		Type: Flag, Label: "Flag", Rank: 40,
 		Detail: "Flag the message without moving it — a flag on IMAP, a category " +
 			"on Microsoft 365. The recipient keeps it and can see something noticed.",
-		TouchesMailbox: true, Providers: []string{"imap", "graph"},
+		TouchesMailbox: true, Providers: []string{"imap", "jmap", "stalwart", "graph"},
 	},
 	{
 		Type: Move, Label: "Move to a folder", Rank: 50,
 		Detail: "Move the message to a folder you name — junk, promotions, a " +
 			"review folder. The recipient can still find it.",
-		TouchesMailbox: true, Providers: []string{"imap", "graph"},
+		TouchesMailbox: true, Providers: []string{"imap", "jmap", "stalwart", "graph"},
 		Params: []Param{
 			{Name: "folder", Label: "Folder", Required: true, Placeholder: "Junk",
 				Detail: "The folder as the provider names it. A folder that does not " +
@@ -164,7 +164,7 @@ var Types = []Definition{
 		Type: Trash, Label: "Move to deleted items", Rank: 60,
 		Detail: "Move the message to the provider's deleted-items folder. " +
 			"Recoverable by the recipient until they empty it.",
-		TouchesMailbox: true, Providers: []string{"imap", "graph"},
+		TouchesMailbox: true, Providers: []string{"imap", "jmap", "stalwart", "graph"},
 	},
 	{
 		Type: Quarantine, Label: "Quarantine", Rank: 70,
@@ -172,7 +172,7 @@ var Types = []Definition{
 			"copy. The recipient cannot see or recover it; releasing puts it back. " +
 			"Refused unless the original is held, because otherwise it could not be.",
 		Destructive: true, NeedsCustody: true, TouchesMailbox: true,
-		Providers: []string{"imap", "graph"},
+		Providers: []string{"imap", "jmap", "stalwart", "graph"},
 	},
 }
 

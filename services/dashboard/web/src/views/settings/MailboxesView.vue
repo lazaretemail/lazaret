@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/api/http'
 import { toast } from '@/composables/toast'
@@ -19,6 +19,15 @@ const form = reactive<Record<string, unknown>>({
   kind: 'imap', address: '', host: '', username: '', secret: '',
   tls_mode: 'starttls', folder: 'INBOX', enabled: true, remediate: false,
 })
+
+// STARTTLS means nothing over HTTP, and leaving it selected would show an empty
+// transport box for JMAP.
+watch(
+  () => form.kind,
+  (kind) => {
+    if (kind === 'jmap' && form.tls_mode !== 'none') form.tls_mode = 'tls'
+  },
+)
 
 const invalidate = [['mailboxes'], ['session']]
 
@@ -110,6 +119,7 @@ function submit() {
         </button>
       </template>
       <RouterLink class="link" to="/settings/microsoft">Add from Microsoft 365</RouterLink>
+      <RouterLink class="link" to="/settings/stalwart">Add from Stalwart</RouterLink>
       <button class="primary" type="button" @click="adding = !adding">{{ adding ? 'Cancel' : 'Add mailbox' }}</button>
     </template>
   </PageHead>
@@ -120,6 +130,7 @@ function submit() {
         <label for="k">Kind</label>
         <select id="k" v-model="form.kind">
           <option value="imap">IMAP</option>
+          <option value="jmap">JMAP (Stalwart, Fastmail)</option>
           <option value="graph">Microsoft 365</option>
         </select>
       </div>
@@ -139,6 +150,28 @@ function submit() {
           </select>
         </div>
         <div><label for="f">Folder</label><input id="f" v-model="form.folder" /></div>
+      </template>
+      <template v-if="form.kind === 'jmap'">
+        <div>
+          <label for="jh">Server</label>
+          <input id="jh" v-model="form.host" placeholder="https://mail.example.com" />
+        </div>
+        <div>
+          <label for="ju">Username</label>
+          <input id="ju" v-model="form.username" autocomplete="off" placeholder="empty to use a bearer token" />
+        </div>
+        <div>
+          <label for="js">Password, app password or token</label>
+          <input id="js" v-model="form.secret" type="password" autocomplete="new-password" />
+        </div>
+        <div>
+          <label for="jt">Transport</label>
+          <select id="jt" v-model="form.tls_mode">
+            <option value="tls">HTTPS</option>
+            <option value="none">Plain HTTP (same host or private network only)</option>
+          </select>
+        </div>
+        <div><label for="jf">Folder</label><input id="jf" v-model="form.folder" /></div>
       </template>
     </div>
 

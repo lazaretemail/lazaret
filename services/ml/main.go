@@ -54,6 +54,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -64,6 +65,24 @@ func main() {
 	translate := flag.String("translate", "", "LibreTranslate base URL for beta.ml_translate; empty disables it")
 	translateKey := flag.String("translate-key", "", "LibreTranslate API key, if the instance needs one")
 	translateTo := flag.String("translate-to", "en", "language to translate into")
+
+	// ml.triage_classify, the fast path for user-reported mail.
+	//
+	// Any server speaking the System One shape works: Ollama locally, Cloudflare
+	// Workers AI, or ollaya. Empty leaves the capability reporting unavailable, so
+	// nothing is sent anywhere unless an operator asks for it.
+	//
+	// clef-flash is the recommended local model because it fits a 16GB card whole and
+	// answers in a measured 0.38s median. Full clef is 26.8GB, splits to CPU on the
+	// same card and settles at 1.5s at best, so prefer a hosted provider for it.
+	systemOne := flag.String("systemone", envOr("LAZARET_SYSTEMONE", ""),
+		"base URL of a System One decision server for ml.triage_classify, e.g. http://localhost:11434; empty disables it")
+	systemOneKey := flag.String("systemone-key", envFileOr("LAZARET_SYSTEMONE_KEY", ""),
+		"bearer token for the decision server, if it needs one; prefer LAZARET_SYSTEMONE_KEY_FILE")
+	systemOneModel := flag.String("systemone-model", envOr("LAZARET_SYSTEMONE_MODEL", "clef-flash:latest"),
+		"decision model name")
+	systemOneTimeout := flag.Duration("systemone-timeout", 30*time.Second,
+		"bound on one decision request; a warm model answers in well under a second but a cold load costs about ten")
 
 	// The confidence buckets, exposed because `.confidence == "high"` gates 315
 	// places in the rule corpus and the defaults are reasoned rather than measured.
@@ -124,6 +143,10 @@ func main() {
 		TranslateEndpoint: *translate,
 		TranslateAPIKey:   *translateKey,
 		TranslateTarget:   *translateTo,
+		SystemOneEndpoint: *systemOne,
+		SystemOneAPIKey:   *systemOneKey,
+		SystemOneModel:    *systemOneModel,
+		SystemOneTimeout:  *systemOneTimeout,
 		Accelerator:       *accelerator,
 	})
 	if err != nil {
@@ -243,4 +266,41 @@ func buildVersion() string {
 		}
 	}
 	return info.Main.Version
+}
+
+// envOr reads a setting from the environment, falling back to a default.
+//
+// This service is configured by command arguments in the shipped compose file, which is
+// fine for a model directory and wrong for a credential: an argument is visible in `ps`,
+// in `docker inspect` and in the compose file itself.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// envFileOr is envOr that also accepts the value in a file, named by KEY_FILE.
+//
+// The convention Docker and Kubernetes already use for secrets, and the thing that lets a
+// credential reach this process without ever being an environment variable: env is
+// readable from /proc, inherited by children and printed by every "docker inspect".
+//
+// KEY wins over KEY_FILE when both are set, so an operator supplying their own credential
+// is never overridden.
+func envFileOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	if path := os.Getenv(key + "_FILE"); path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			// Fatal rather than falling through: a deployment that asked for a
+			// credential from a file and silently got none instead fails later, as an
+			// authentication error from a service that looks reachable.
+			log.Fatalf("lazaret-ml: reading %s from %s: %v", key, path, err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	return def
 }

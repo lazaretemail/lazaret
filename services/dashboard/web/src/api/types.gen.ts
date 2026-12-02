@@ -662,6 +662,10 @@ export interface Mailbox {
   tls_mode?: string;
   folder?: string;
   graph_user?: string;
+  /**
+   * JMAPAccount is the Stalwart account id, for mailboxes added from Stalwart.
+   */
+  jmap_account?: string;
   last_error?: string;
   messages: number /* int64 */;
   enabled: boolean;
@@ -877,4 +881,58 @@ export interface RuleFeed {
   rule_count: number /* int */;
   created_by?: string;
   created_at: string;
+}
+/**
+ * StalwartConnection is the deployment's Stalwart connection, without secrets.
+ */
+export interface StalwartConnection {
+  url: string;
+  plain_http: boolean;
+  mode: string;
+  service_user?: string;
+  has_secret: boolean;
+  oauth_account?: string;
+  connected: boolean;
+  access_expires?: string;
+  auto_add: boolean;
+  last_sync?: string;
+  last_sync_error?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+/**
+ * StalwartUser is one account on the Stalwart server.
+ */
+export interface StalwartUser {
+  id: string;
+  name: string;
+  email: string;
+  service: boolean;
+  configured: boolean;
+}
+export interface StalwartDirectory {
+  users: StalwartUser[];
+  already_configured: number /* int */;
+}
+/**
+ * StalwartApproval is a device-flow approval in progress.
+ */
+export interface StalwartApproval {
+  user_code: string;
+  verification_url: string;
+  expires_in: number /* int */;
+  interval: number /* int */;
+}
+/**
+ * StalwartApprovalState is where an approval has got to.
+ */
+export interface StalwartApprovalState {
+  state: string; // pending | connected | denied | expired
+  account?: string;
+  warning?: string;
+  error?: string;
+}
+export interface StalwartAdded {
+  added: number /* int */;
+  skipped: string[];
 }

@@ -1116,3 +1116,111 @@ func (a *App) apiCampaigns(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// ---------------------------------------------------------------------------
+// Settings — Stalwart
+// ---------------------------------------------------------------------------
+
+func (a *App) apiStalwart(w http.ResponseWriter, r *http.Request) {
+	conn, err := a.engine.Stalwart(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, conn)
+}
+
+type stalwartRequest struct {
+	URL         string `json:"url"`
+	PlainHTTP   bool   `json:"plain_http"`
+	Mode        string `json:"mode"`
+	ServiceUser string `json:"service_user"`
+	// Secret is the service account's password, password mode only. Empty keeps
+	// the stored one.
+	Secret  string `json:"secret"`
+	AutoAdd bool   `json:"auto_add"`
+}
+
+func (a *App) apiSaveStalwart(w http.ResponseWriter, r *http.Request) {
+	req, ok := body[stalwartRequest](w, r)
+	if !ok {
+		return
+	}
+	conn := StalwartConnection{URL: req.URL, PlainHTTP: req.PlainHTTP, Mode: req.Mode,
+		ServiceUser: req.ServiceUser, AutoAdd: req.AutoAdd}
+	if err := a.engine.SaveStalwart(r.Context(), conn, req.Secret); err != nil {
+		a.fail(w, err)
+		return
+	}
+	okJSON(w)
+}
+
+func (a *App) apiDeleteStalwart(w http.ResponseWriter, r *http.Request) {
+	if err := a.engine.DeleteStalwart(r.Context()); err != nil {
+		a.fail(w, err)
+		return
+	}
+	okJSON(w)
+}
+
+func (a *App) apiStartStalwartApproval(w http.ResponseWriter, r *http.Request) {
+	out, err := a.engine.StartStalwartApproval(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *App) apiPollStalwartApproval(w http.ResponseWriter, r *http.Request) {
+	out, err := a.engine.PollStalwartApproval(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *App) apiDisconnectStalwart(w http.ResponseWriter, r *http.Request) {
+	if err := a.engine.DisconnectStalwart(r.Context()); err != nil {
+		a.fail(w, err)
+		return
+	}
+	okJSON(w)
+}
+
+func (a *App) apiStalwartDirectory(w http.ResponseWriter, r *http.Request) {
+	out, err := a.engine.StalwartDirectory(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type stalwartAddRequest struct {
+	IDs []string `json:"ids"`
+	All bool     `json:"all"`
+}
+
+func (a *App) apiAddStalwartMailboxes(w http.ResponseWriter, r *http.Request) {
+	req, ok := body[stalwartAddRequest](w, r)
+	if !ok {
+		return
+	}
+	out, err := a.engine.AddStalwartMailboxes(r.Context(), req.IDs, req.All)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *App) apiSyncStalwart(w http.ResponseWriter, r *http.Request) {
+	added, err := a.engine.SyncStalwart(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"added": added})
+}

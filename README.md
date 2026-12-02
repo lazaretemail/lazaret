@@ -1,7 +1,7 @@
 # Lazaret
 
-**Open-source email security you can actually run.** Catch phishing in Microsoft 365 or any
-IMAP mailbox, Gmail and Workspace included, using the 1,500-rule detection corpus that
+**Open-source email security you can actually run.** Catch phishing in Microsoft 365, Stalwart
+(over JMAP) or any IMAP mailbox, Gmail and Workspace included, using the 1,500-rule detection corpus that
 Sublime Security publishes under MIT.
 
 `lazaret.email` · [AGPL-3.0](LICENSE) · [Docs](docs/) · Not affiliated with Sublime
@@ -78,7 +78,8 @@ anything, and `type.inbound` gates most of the corpus. Two minutes of typing, an
 it weakens detection noticeably.
 
 **3. Connect mail.** **Settings → Mailboxes** for any IMAP server, which covers Gmail and
-Workspace. For Microsoft 365, go to **Settings → Microsoft 365**, add your app registration
+Workspace, or JMAP for Stalwart. **Settings → Stalwart** adds every user on a Stalwart
+server in one go, and can add new ones as they appear. For Microsoft 365, go to **Settings → Microsoft 365**, add your app registration
 once, then let it walk your directory and add the whole estate in a couple of clicks.
 Mailboxes can be enabled and disabled individually at any time.
 
@@ -219,7 +220,7 @@ into this properly.
 | `lazaret-engine` | MDM parsing, MQL evaluation, rules, hunt, API, actions |
 | `lazaret-ml` | NLU classification, link analysis, logo detection, OCR, QR |
 | `lazaret-render` | Headless screenshots of message HTML, and link fetching |
-| `lazaret-ingest` | Microsoft 365 via Graph, IMAP, inline SMTP via rspamd, and remediation |
+| `lazaret-ingest` | Microsoft 365 via Graph, IMAP, JMAP, inline SMTP via rspamd, and remediation |
 | `lazaret-dashboard` | Triage, hunt, rule authoring, insights |
 | Strelka | File explosion and scanners, [adopted](third_party/strelka/README.md) rather than rewritten |
 | Postgres, Garage, Garnet | State and the DuckLake catalog, blobs, queue |

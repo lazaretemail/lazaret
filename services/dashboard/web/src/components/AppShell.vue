@@ -96,6 +96,7 @@ function go(path: string) {
           <a href="#" :class="{ on: $route.name === 'mailboxes' }" @click.prevent="go('/settings/mailboxes')">Mailboxes</a>
           <a href="#" :class="{ on: $route.name === 'actions' }" @click.prevent="go('/settings/actions')">Actions</a>
           <a href="#" :class="{ on: $route.name === 'microsoft' }" @click.prevent="go('/settings/microsoft')">Microsoft 365</a>
+          <a href="#" :class="{ on: $route.name === 'stalwart' }" @click.prevent="go('/settings/stalwart')">Stalwart</a>
           <a href="#" :class="{ on: $route.name === 'history' }" @click.prevent="go('/settings/history')">History scans</a>
           <a href="#" :class="{ on: $route.name === 'feeds' }" @click.prevent="go('/settings/feeds')">Rule feeds</a>
           <a href="#" :class="{ on: ['lists', 'list'].includes(String($route.name)) }" @click.prevent="go('/settings/lists')">Lists</a>

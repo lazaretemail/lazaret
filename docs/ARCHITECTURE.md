@@ -272,7 +272,7 @@ chromedp. That file explains the 155-second reason why.
 
 ## Getting mail in, and acting on it
 
-`lazaret-ingest` is where a verdict stops being a record and becomes a consequence. Three
+`lazaret-ingest` is where a verdict stops being a record and becomes a consequence. Four
 connectors, at three different points in a mail system:
 
 - **rspamd**, inline. The Lua plugin in `services/ingest/lua/` calls Lazaret while Rspamd
@@ -280,6 +280,10 @@ connectors, at three different points in a mail system:
   This is the only placement where a verdict can stop a message reaching a mailbox at all.
 - **imap**, after delivery, against anything that speaks the protocol. IDLE where offered
   and polling where not; `MOVE` where offered and `COPY`-then-delete where not.
+- **jmap**, after delivery, for JMAP servers. Written for Stalwart. EventSource push with
+  `Email/changes` polling underneath, and removal by `Email/set destroy` across the whole
+  account rather than one folder. **Settings → Stalwart** adds every user on a Stalwart
+  server through one service account, approved over OAuth or by password.
 - **graph**, Microsoft 365. Webhook preferred, polling as the fallback.
 
 ### Failure modes are part of the design here

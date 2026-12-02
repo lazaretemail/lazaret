@@ -39,13 +39,17 @@ type Mailbox struct {
 	LastSeen  *time.Time `json:"last_seen,omitempty"`
 	ID        string     `json:"id"`
 	TenantID  string     `json:"tenant_id"`
-	Kind      string     `json:"kind"` // imap | graph
+	Kind      string     `json:"kind"` // imap | jmap | graph | stalwart
 	Address   string     `json:"address"`
 	Host      string     `json:"host,omitempty"`
 	Username  string     `json:"username,omitempty"`
 	TLSMode   string     `json:"tls_mode,omitempty"`
 	Folder    string     `json:"folder,omitempty"`
 	GraphUser string     `json:"graph_user,omitempty"`
+	// JMAPAccount is the Stalwart account id, for a mailbox reached through the
+	// deployment's Stalwart connection (kind "stalwart") rather than its own
+	// credential. Username then holds the account's login name.
+	JMAPAccount string `json:"jmap_account,omitempty"`
 	// Secret is only ever populated on the way in. It is never read back out.
 	Secret    string `json:"secret,omitempty"`
 	LastError string `json:"last_error,omitempty"`
@@ -108,7 +112,9 @@ func (s *Store) SetSecretBox(b *SecretBox) { s.secrets = b }
 
 // SaveMailbox creates or updates one.
 func (s *Store) SaveMailbox(ctx context.Context, m Mailbox) (*Mailbox, error) {
-	if m.Kind != "imap" && m.Kind != "graph" {
+	switch m.Kind {
+	case "imap", "jmap", "graph", "stalwart":
+	default:
 		return nil, fmt.Errorf("store: %q is not a mailbox kind", m.Kind)
 	}
 	if m.Address == "" {
@@ -140,16 +146,17 @@ func (s *Store) SaveMailbox(ctx context.Context, m Mailbox) (*Mailbox, error) {
 	// not silently clear the password.
 	_, err := s.pg.Exec(ctx, `
 		INSERT INTO mailboxes (id, tenant_id, kind, address, enabled, host, username,
-		                       secret_enc, tls_mode, folder, remediate, graph_user)
-		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,NULLIF($12,''))
+		                       secret_enc, tls_mode, folder, remediate, graph_user, jmap_account)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,''))
 		ON CONFLICT (id) DO UPDATE SET
 		  address = EXCLUDED.address, enabled = EXCLUDED.enabled,
 		  host = EXCLUDED.host, username = EXCLUDED.username,
 		  secret_enc = coalesce(EXCLUDED.secret_enc, mailboxes.secret_enc),
 		  tls_mode = EXCLUDED.tls_mode, folder = EXCLUDED.folder,
-		  remediate = EXCLUDED.remediate, graph_user = EXCLUDED.graph_user`,
+		  remediate = EXCLUDED.remediate, graph_user = EXCLUDED.graph_user,
+		  jmap_account = EXCLUDED.jmap_account`,
 		m.ID, m.TenantID, m.Kind, m.Address, m.Enabled, m.Host, m.Username,
-		sealed, m.TLSMode, m.Folder, m.Remediate, m.GraphUser)
+		sealed, m.TLSMode, m.Folder, m.Remediate, m.GraphUser, m.JMAPAccount)
 	if err != nil {
 		return nil, fmt.Errorf("store: saving mailbox: %w", err)
 	}
@@ -162,7 +169,7 @@ func (s *Store) Mailboxes(ctx context.Context, tenant string, withSecrets bool) 
 	rows, err := s.pg.Query(ctx, `
 		SELECT id, tenant_id, kind, address, enabled, coalesce(host,''), coalesce(username,''),
 		       secret_enc, tls_mode, folder, coalesce(remediate,false), coalesce(graph_user,''),
-		       last_seen, coalesce(last_error,''), messages, created_at
+		       coalesce(jmap_account,''), last_seen, coalesce(last_error,''), messages, created_at
 		FROM mailboxes WHERE tenant_id = $1 ORDER BY kind, address`, tenant)
 	if err != nil {
 		return nil, err
@@ -175,7 +182,7 @@ func (s *Store) Mailboxes(ctx context.Context, tenant string, withSecrets bool) 
 		var sealed []byte
 		if err := rows.Scan(&m.ID, &m.TenantID, &m.Kind, &m.Address, &m.Enabled, &m.Host,
 			&m.Username, &sealed, &m.TLSMode, &m.Folder, &m.Remediate, &m.GraphUser,
-			&m.LastSeen, &m.LastError, &m.Messages, &m.CreatedAt); err != nil {
+			&m.JMAPAccount, &m.LastSeen, &m.LastError, &m.Messages, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		m.HasSecret = len(sealed) > 0

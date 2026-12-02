@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/daulet/tokenizers v1.27.0
+	github.com/lazaretemail/lazaret/systemone v0.0.0
 	github.com/lazaretemail/lazaret/telemetry v0.0.0
 	github.com/yalue/onnxruntime_go v1.25.0
 	go.opentelemetry.io/otel v1.46.0
@@ -57,5 +58,7 @@ require (
 	google.golang.org/grpc v1.84.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/lazaretemail/lazaret/systemone => ../../systemone
 
 replace github.com/lazaretemail/lazaret/telemetry => ../../telemetry

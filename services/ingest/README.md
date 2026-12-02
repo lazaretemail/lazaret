@@ -10,13 +10,14 @@ message sits in the inbox. This is where the two get joined up.
 
 ## Sources
 
-Three connectors, at three different points in a mail system. They're placements rather
+Four connectors, at three different points in a mail system. They're placements rather
 than alternatives.
 
 | Source | Where it sits | Needs |
 |---|---|---|
 | `rspamd` | **inline, before delivery** | Rspamd, and the Lua plugin in `lua/` |
 | `imap` | after delivery | an account, nothing else |
+| `jmap` | after delivery, Stalwart and other JMAP servers | an account, nothing else |
 | `graph` | after delivery, Microsoft 365 | an app registration |
 
 **Rspamd is the strongest placement**, and the only one where a verdict can stop a
@@ -29,7 +30,7 @@ mailbox, a shared `abuse@` inbox people forward suspicious mail to.
 
 **Graph has two mechanisms and a deployment gets whichever works.** See below.
 
-Google Workspace is deliberately absent. It can be added as a fourth `Source`; nothing
+Google Workspace is deliberately absent. It can be added as another `Source`; nothing
 in the interface assumes Microsoft.
 
 ## Rspamd
@@ -139,6 +140,138 @@ and logged loudly at startup. Dovecot on localhost is a real deployment and refu
 outright would be posturing, but nobody should arrive at plaintext by leaving a field
 blank.
 
+## JMAP (Stalwart)
+
+Stalwart speaks IMAP and the IMAP connector works against it, but JMAP is its native
+protocol and fits this job better. The server tracks changes by state string, so after a
+reconnect it says exactly what arrived in the meantime. Push is an EventSource stream that
+doesn't occupy the connection used for everything else. Email ids don't change when a
+message is moved, so a message can be found in whichever folder the recipient filed it.
+
+In the dashboard, pick **JMAP** and give the server (`https://mail.example.com` is enough;
+the connector looks for `/.well-known/jmap`), a username and a password or app password.
+Leave the username empty and the secret is sent as a bearer token instead, for OAuth or a
+Fastmail API token. From the command line:
+
+```sh
+lazaret-ingest -jmap https://mail.example.com -jmap-user abuse@example.com \
+  -jmap-password "$PASSWORD" -jmap-remediate
+```
+
+The folder field takes a name or a path (`Clients/Acme`). `INBOX` means whichever mailbox
+has the inbox role, since a JMAP server can call it anything.
+
+Push and polling both run all the time. A state change on the stream triggers an
+`Email/changes` call straight away, and the poll (`-jmap-poll`, a minute by default) makes
+the same call regardless. An idle poll costs one small request. The stream asks for a
+keep-alive every minute and reopens itself after three missed ones, which catches a proxy
+that stops forwarding without closing anything.
+
+Quarantine is `Email/set destroy`, which is permanent: Stalwart doesn't route it through
+Trash. Removal by Message-ID covers **the whole account**, not just the watched folder,
+so a copy the recipient filed somewhere before the analyst got to it goes too. IMAP can't
+do that because it only sees the selected folder.
+
+Release is `Email/import` into the watched mailbox, unread, timestamped now, the same as
+IMAP's `APPEND`.
+
+### Finding a message by Message-ID
+
+Stalwart answers the `header` filter from its full-text index, which is built in the
+background. A message delivered seconds ago may not be in it yet, and a Stalwart with no
+search store configured returns nothing for any text filter at all. That was measured on
+Stalwart 1.1, not assumed. Since "not found" counts as "already removed", trusting the
+search would let a quarantine report success while the message sat in the inbox.
+
+So the connector also reads the 2,000 newest emails in the account directly, sorted by
+`receivedAt`, which needs no text index, and checks every candidate's parsed `messageId`
+exactly. The exact check matters on its own too, because the header filter is a substring
+match and `<abc@x>` would otherwise also find `<zabc@x>`.
+
+The gap that's left: a message older than the newest 2,000 on a server whose index doesn't
+have it. Remediation is nearly always about recent mail, so this hasn't come up, but it
+exists.
+
+Plain `http://` is refused unless TLS is set to `none`, for the URL you typed and for every
+URL the session returns. A server behind a TLS-terminating proxy that hasn't been told its
+public URL advertises `http://` endpoints, and following them would send the password in
+the clear on every request after the first.
+
+The server you configure can be anywhere, including localhost or a private network.
+Any *other* host its session points to (an API or download URL on a different name, or a
+redirect) must be a public address. Without that, a hostile JMAP server could aim the
+download URL at the cloud metadata service or an internal endpoint, and the connector
+would fetch it with the mailbox credential and pass the body to the engine as a message.
+The check is made when the connection is opened, so DNS tricks don't get round it.
+
+### When the server calls itself something else
+
+Once it's set up, Stalwart advertises its API, download, upload and push URLs as absolute
+URLs on its configured public hostname. Lazaret often reaches it some other way: a
+container name, `localhost`, an internal address, and the public name may not even resolve
+from inside the network. So when the API isn't on the host you configured, every advertised
+URL on the API's host is moved onto the address you gave, and the connector logs that once.
+A provider whose API is on the configured host, Fastmail for one, is left alone, separate
+download domain included.
+
+## Stalwart: every user on the server
+
+**Settings → Stalwart** is the Microsoft 365 page for Stalwart: one connection for the
+deployment, a list of the server's users, and one mailbox per user, added a few at a time,
+all at once, or automatically as new users appear (checked every 15 minutes).
+
+Lazaret signs in as a dedicated Stalwart account. Give it exactly three permissions:
+
+| Permission | Why |
+|---|---|
+| `impersonate` | read and act on any user's mail |
+| `sysAccountQuery` | list the users |
+| `sysAccountGet` | read their names and addresses |
+
+An administrator account works too, but then Lazaret holds everything an administrator
+can do. The service account's own mailbox is listed and never added.
+
+There are two ways to authenticate, and the difference is a real trade:
+
+**OAuth approval** stores no Stalwart password. Press *Connect*, open the link on the page,
+sign in to Stalwart as the service account and enter the code. The engine keeps the refresh
+token, refreshes ten minutes before expiry, and stores the new refresh token Stalwart hands
+out each time. Stalwart has no client-credentials grant, so there's no app that acts as
+itself; the token acts as the account that approved it. It needs Stalwart's *full access*
+scope as well as mail, because with the mail scope alone it can't see other accounts.
+
+The cost is push. Stalwart's push stream only reports changes in the signed-in account, so
+a token held by the service account hears nothing when a user gets mail. Instead one poller
+checks every user's mail state each minute, sixteen users to a request, and wakes only the
+mailboxes whose state changed. Six hundred users is about forty small requests a minute, and
+new mail is seen within the minute.
+
+**Service account password** signs each mailbox in as `user%service`, Stalwart's master-user
+login. That is the user's own session, so each mailbox gets its own push stream and new mail
+is seen in seconds. Lazaret stores the password, encrypted like every other mailbox
+credential.
+
+Either way, quarantine, release, the rule actions and history scans work per user exactly as
+they do for a single JMAP mailbox. Removal is off on every mailbox added this way, as it is
+for Microsoft 365; turn it on per mailbox.
+
+Measured against Stalwart 1.2.2. The live tests:
+
+```sh
+# engine: both modes, the directory, the device approval, a token refresh, auto-add
+LAZARET_TEST_POSTGRES=postgres://... LAZARET_TEST_STALWART=http://localhost:18080 \
+  LAZARET_TEST_STALWART_SERVICE=lazaret@example.test:pw \
+  LAZARET_TEST_STALWART_ADMIN=admin@example.test:pw go test . -run LiveStalwart -v
+
+# connector, OAuth mode: a user's mailbox through the token, woken by the poller
+LAZARET_TEST_STALWART=http://localhost:18080 LAZARET_TEST_STALWART_SERVICE=lazaret@example.test:pw \
+  LAZARET_TEST_STALWART_USER=alice@example.test go test . -run LiveStalwartOAuth -v
+
+# connector, password mode: the JMAP live test, signed in through the service account
+LAZARET_TEST_JMAP=http://localhost:18080 LAZARET_TEST_JMAP_USER='alice@example.test%lazaret@example.test' \
+  LAZARET_TEST_JMAP_PASSWORD=pw go test . -run LiveJMAP -v
+```
+
 ## Quarantine takes custody; it does not file
 
 This is the part most worth understanding before deploying it.
@@ -219,6 +352,18 @@ docker run -d --name greenmail -p 3143:3143 -p 3993:3993 -p 3025:3025 \
      -Dgreenmail.users=watch:watchpw@lazaret.test' greenmail/standalone:2.1.0
 
 LAZARET_TEST_IMAP=localhost:3993 LAZARET_TEST_SMTP=localhost:3025 go test ./... -v
+```
+
+JMAP has a fake-server test for the logic and a live test for Stalwart. A fresh Stalwart
+starts in bootstrap mode and prints a temporary admin password; that account's own mailbox
+is enough:
+
+```sh
+docker run -d --name lazaret-stalwart -p 18080:8080 stalwartlabs/stalwart:latest
+docker logs lazaret-stalwart   # the temporary admin password
+
+LAZARET_TEST_JMAP=http://localhost:18080 LAZARET_TEST_JMAP_USER=admin \
+  LAZARET_TEST_JMAP_PASSWORD=... go test . -run LiveJMAP -v
 ```
 
 Graph is tested locally for the parts that actually break: the handshake, the

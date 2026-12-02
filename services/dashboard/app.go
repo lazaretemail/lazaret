@@ -117,6 +117,16 @@ func (a *App) Routes(dist fs.FS) (http.Handler, error) {
 	mux.HandleFunc("PUT /api/settings/microsoft", adminAct(a.apiSaveGraphApp))
 	mux.HandleFunc("DELETE /api/settings/microsoft", adminAct(a.apiDeleteGraphApp))
 
+	mux.HandleFunc("GET /api/settings/stalwart", admin(a.apiStalwart))
+	mux.HandleFunc("PUT /api/settings/stalwart", adminAct(a.apiSaveStalwart))
+	mux.HandleFunc("DELETE /api/settings/stalwart", adminAct(a.apiDeleteStalwart))
+	mux.HandleFunc("POST /api/settings/stalwart/approve", adminAct(a.apiStartStalwartApproval))
+	mux.HandleFunc("POST /api/settings/stalwart/approve/poll", adminAct(a.apiPollStalwartApproval))
+	mux.HandleFunc("POST /api/settings/stalwart/disconnect", adminAct(a.apiDisconnectStalwart))
+	mux.HandleFunc("GET /api/settings/stalwart/directory", admin(a.apiStalwartDirectory))
+	mux.HandleFunc("POST /api/settings/stalwart/mailboxes", adminAct(a.apiAddStalwartMailboxes))
+	mux.HandleFunc("POST /api/settings/stalwart/sync", adminAct(a.apiSyncStalwart))
+
 	mux.HandleFunc("GET /api/settings/history", admin(a.apiBackfills))
 	mux.HandleFunc("POST /api/settings/history", adminAct(a.apiStartBackfill))
 	mux.HandleFunc("POST /api/settings/history/{id}/cancel", adminAct(a.apiCancelBackfill))

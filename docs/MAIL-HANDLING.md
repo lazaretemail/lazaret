@@ -23,7 +23,7 @@ verdict exists, so in practice this only affects messages ingested before object
 was configured. There's an explicit force flag for when you've decided the message should
 go regardless.
 
-**A released message comes back as new mail.** Neither IMAP nor Graph can restore a message
+**A released message comes back as new mail.** None of the connectors restores a message
 to its original position with its original read state. It reappears at the top of the
 inbox, unread, with a new internal date. No API offers anything better. It's written down
 here because recipients ask about it.

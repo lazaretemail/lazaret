@@ -7,5 +7,6 @@ use (
 	./services/ingest
 	./services/ml
 	./services/render
+	./systemone
 	./telemetry
 )

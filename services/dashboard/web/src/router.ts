@@ -31,6 +31,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/settings/mailboxes', name: 'mailboxes', component: () => import('@/views/settings/MailboxesView.vue'), meta: { admin: true } },
   { path: '/settings/actions', name: 'actions', component: () => import('@/views/settings/ActionsView.vue'), meta: { admin: true } },
   { path: '/settings/microsoft', name: 'microsoft', component: () => import('@/views/settings/MicrosoftView.vue'), meta: { admin: true } },
+  { path: '/settings/stalwart', name: 'stalwart', component: () => import('@/views/settings/StalwartView.vue'), meta: { admin: true } },
   { path: '/settings/history', name: 'history', component: () => import('@/views/settings/HistoryView.vue'), meta: { admin: true } },
   { path: '/settings/feeds', name: 'feeds', component: () => import('@/views/settings/FeedsView.vue'), meta: { admin: true } },
   { path: '/settings/lists', name: 'lists', component: () => import('@/views/settings/ListsView.vue'), meta: { admin: true } },

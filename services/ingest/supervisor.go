@@ -44,7 +44,7 @@ type Supervisor struct {
 	// send notifications, which directory the application is registered in.
 	GraphTenant, GraphClient, GraphNotify, GraphAddr, GraphState string
 	GraphBase, GraphLogin                                        string
-	IMAPPoll, GraphPoll, GraphWatchdog                           time.Duration
+	IMAPPoll, JMAPPoll, GraphPoll, GraphWatchdog                 time.Duration
 
 	mu      sync.Mutex
 	running map[string]*supervised
@@ -52,6 +52,14 @@ type Supervisor struct {
 	// graph is the Microsoft application registration as last read from the
 	// engine. Nil until one is configured, which for most deployments is never.
 	graph *GraphApp
+
+	// stalwart is the Stalwart connection as last read, under its own lock. See
+	// stalwartToken for why it isn't s.mu.
+	stalMu   sync.RWMutex
+	stalwart *StalwartConn
+
+	// poller stands in for push for Stalwart mailboxes in OAuth mode.
+	poller *stalwartPoller
 }
 
 // Filer is a source that can carry out a rule's action on a message.
@@ -88,6 +96,17 @@ type supervised struct {
 	source      Source
 	cancel      context.CancelFunc
 	done        chan struct{}
+	// cleanup releases anything the source holds outside itself, such as a
+	// subscription to the Stalwart poller.
+	cleanup func()
+}
+
+func (r *supervised) stop() {
+	r.cancel()
+	<-r.done
+	if r.cleanup != nil {
+		r.cleanup()
+	}
 }
 
 // remoteMailbox is a mailbox as the engine describes it, credentials included.
@@ -104,9 +123,11 @@ type remoteMailbox struct {
 	TLSMode   string `json:"tls_mode"`
 	Folder    string `json:"folder"`
 	GraphUser string `json:"graph_user"`
-	Secret    string `json:"secret"`
-	Enabled   bool   `json:"enabled"`
-	Remediate bool   `json:"remediate"`
+	// JMAPAccount is the Stalwart account id, for kind "stalwart".
+	JMAPAccount string `json:"jmap_account"`
+	Secret      string `json:"secret"`
+	Enabled     bool   `json:"enabled"`
+	Remediate   bool   `json:"remediate"`
 }
 
 // fingerprint is everything that would require restarting the source if it changed.
@@ -116,7 +137,7 @@ type remoteMailbox struct {
 // change, and the symptom is a mailbox that quietly stops being read.
 func (m remoteMailbox) fingerprint() string {
 	return strings.Join([]string{
-		m.Kind, m.Address, m.Host, m.Username, m.TLSMode, m.Folder,
+		m.Kind, m.Address, m.Host, m.Username, m.TLSMode, m.Folder, m.JMAPAccount,
 		fmt.Sprintf("%t", m.Remediate), m.GraphUser, fmt.Sprintf("%t", m.Enabled),
 		fmt.Sprintf("%x", len(m.Secret)) + hashish(m.Secret),
 	}, "\x00")
@@ -141,6 +162,10 @@ func (s *Supervisor) Run(ctx context.Context, deliver Deliver) error {
 		s.HTTP = telemetry.Client(&http.Client{Timeout: 30 * time.Second})
 	}
 	s.running = map[string]*supervised{}
+	if s.poller == nil {
+		s.poller = newStalwartPoller()
+	}
+	go s.poller.Run(ctx, s.currentStalwart, s.JMAPPoll)
 
 	t := time.NewTicker(s.Interval)
 	defer t.Stop()
@@ -180,6 +205,18 @@ func (s *Supervisor) reconcile(ctx context.Context, deliver Deliver) error {
 		s.mu.Unlock()
 	}
 
+	// The Stalwart connection, on the same tick and with the same rule: a failed
+	// read keeps the previous value. In OAuth mode this is also how the access
+	// token reaches the sources, since the engine refreshes it and this re-reads it.
+	if conn, err := s.stalwartConn(ctx); err != nil {
+		log.Printf("supervisor: %v", err)
+	} else {
+		s.stalMu.Lock()
+		s.stalwart = conn
+		s.stalMu.Unlock()
+	}
+	stalPrint := stalwartFingerprint(s.currentStalwart())
+
 	want := map[string]remoteMailbox{}
 	for _, m := range boxes {
 		if m.Enabled {
@@ -199,7 +236,7 @@ func (s *Supervisor) reconcile(ctx context.Context, deliver Deliver) error {
 
 	for id, run := range s.running {
 		m, keep := want[id]
-		if keep && m.fingerprint()+graphPrintFor(m, graphPrint) == run.fingerprint {
+		if keep && m.fingerprint()+graphPrintFor(m, graphPrint)+stalwartPrintFor(m, stalPrint) == run.fingerprint {
 			continue
 		}
 		reason := "removed or disabled"
@@ -207,8 +244,7 @@ func (s *Supervisor) reconcile(ctx context.Context, deliver Deliver) error {
 			reason = "configuration changed"
 		}
 		log.Printf("supervisor: stopping %s (%s)", id, reason)
-		run.cancel()
-		<-run.done
+		run.stop()
 		delete(s.running, id)
 	}
 
@@ -223,7 +259,16 @@ func (s *Supervisor) reconcile(ctx context.Context, deliver Deliver) error {
 			continue
 		}
 		m := want[id]
-		src, err := s.source(m)
+		var (
+			src     Source
+			cleanup func()
+			err     error
+		)
+		if m.Kind == "stalwart" {
+			src, cleanup, err = s.stalwartSource(m)
+		} else {
+			src, err = s.source(m)
+		}
 		if err != nil {
 			log.Printf("supervisor: %s (%s): %v", m.Address, id, err)
 			continue
@@ -231,8 +276,8 @@ func (s *Supervisor) reconcile(ctx context.Context, deliver Deliver) error {
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		s.running[id] = &supervised{
-			fingerprint: m.fingerprint() + graphPrintFor(m, graphPrint),
-			source:      src, cancel: cancel, done: done,
+			fingerprint: m.fingerprint() + graphPrintFor(m, graphPrint) + stalwartPrintFor(m, stalPrint),
+			source:      src, cancel: cancel, done: done, cleanup: cleanup,
 		}
 		log.Printf("supervisor: starting %s for %s", src.Name(), m.Address)
 		go func(src Source, addr string) {
@@ -375,8 +420,7 @@ func (s *Supervisor) stopAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, run := range s.running {
-		run.cancel()
-		<-run.done
+		run.stop()
 		delete(s.running, id)
 	}
 }
@@ -400,6 +444,22 @@ func (s *Supervisor) source(m remoteMailbox) (Source, error) {
 			Addr:      m.Host, Username: m.Username, Password: m.Secret,
 			Mailbox: folder, Remediate: m.Remediate,
 			TLSMode: tls, PollInterval: s.IMAPPoll, Engine: s.Engine,
+		}, nil
+
+	case "jmap":
+		// Host is the server or its session URL. The username may be empty, in
+		// which case the secret is a bearer token; see JMAPSource.
+		if m.Host == "" || m.Secret == "" {
+			return nil, fmt.Errorf("a JMAP mailbox needs a server URL and a credential")
+		}
+		return &JMAPSource{
+			MailboxID: m.ID,
+			URL:       m.Host, Username: m.Username, Password: m.Secret,
+			Mailbox: m.Folder, Remediate: m.Remediate,
+			// "none" is the only TLS mode that means anything over HTTP. The
+			// others all mean HTTPS.
+			PlainHTTP:    m.TLSMode == "none",
+			PollInterval: s.JMAPPoll, Engine: s.Engine,
 		}, nil
 
 	case "graph":

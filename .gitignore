@@ -65,3 +65,6 @@ deploy/compose/models/
 # a checkout. Nothing reads it; it is an artefact of having run the engine here.
 :memory:*
 *.ses
+
+# Local tooling state: the Serena code assistant keeps its project config and memories here.
+/.serena/

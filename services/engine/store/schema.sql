@@ -292,11 +292,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS list_overrides_key
 CREATE TABLE IF NOT EXISTS mailboxes (
     id          TEXT PRIMARY KEY,
     tenant_id   TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL,            -- imap | graph
+    kind        TEXT NOT NULL,            -- imap | jmap | graph
     address     TEXT NOT NULL,
     enabled     BOOLEAN NOT NULL DEFAULT TRUE,
 
-    -- IMAP
+    -- IMAP and JMAP. For JMAP, host is the server or session URL.
     host        TEXT,
     username    TEXT,
     secret_enc  BYTEA,
@@ -659,3 +659,50 @@ CREATE TABLE IF NOT EXISTS rule_feeds (
 );
 
 CREATE INDEX IF NOT EXISTS rule_feeds_due ON rule_feeds (enabled, last_sync);
+
+-- The Stalwart account a mailbox reaches through the deployment's Stalwart connection
+-- (kind 'stalwart'). Null for every other kind.
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS jmap_account TEXT;
+
+-- The deployment's connection to a Stalwart server, for collecting from every user on
+-- it rather than one mailbox at a time. One per tenant, like graph_app, and for the
+-- same reason: it's one identity with access to many mailboxes.
+--
+-- Two ways to authenticate, chosen by mode:
+--
+--   oauth     an administrator approved Lazaret once through Stalwart's device flow,
+--             signed in as a Stalwart account holding the impersonate permission. We
+--             keep the refresh token; no Stalwart password is stored. Stalwart has no
+--             client-credentials grant, so this is the closest it gets to an app.
+--   password  the same kind of Stalwart account, by username and password. The
+--             connector signs in as user%service per mailbox, which is what gets each
+--             mailbox a push stream. OAuth tokens can't, because Stalwart's push only
+--             covers the signed-in account.
+--
+-- Every secret column is encrypted with the deployment key and readable only by a
+-- service token, the same rule as mailbox credentials.
+CREATE TABLE IF NOT EXISTS stalwart_server (
+    tenant_id       TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+    url             TEXT NOT NULL,
+    plain_http      BOOLEAN NOT NULL DEFAULT false,
+    mode            TEXT NOT NULL DEFAULT 'oauth',   -- oauth | password
+
+    -- password mode
+    service_user    TEXT,
+    service_secret  BYTEA,
+
+    -- oauth mode. client_id comes from dynamic registration and is not a secret.
+    client_id       TEXT,
+    oauth_account   TEXT,           -- who approved it
+    refresh_token   BYTEA,
+    access_token    BYTEA,
+    access_expires  TIMESTAMPTZ,
+
+    -- Add new Stalwart users as mailboxes on a schedule, without anyone clicking.
+    auto_add        BOOLEAN NOT NULL DEFAULT false,
+    last_sync       TIMESTAMPTZ,
+    last_sync_error TEXT,
+
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by      TEXT
+);
